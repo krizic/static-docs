@@ -1,10 +1,10 @@
 # Repository Context: @krizic/static-docs
 
-_Generated: 2026-10-05T23:31:25.597Z_
+_Generated: 2026-12-01T15:39:29.779Z_
 
 ## Overview
 
-- **@krizic/static-docs** (package.json) — v0.2.1
+- **@krizic/static-docs** (package.json) — v0.2.2
   - Turn Markdown into a static documentation site.
   - scripts: build, dev, typecheck, test, check, check:fix, schema, docs, llm, prepare, prepublishOnly
 
@@ -15,6 +15,8 @@ _Generated: 2026-10-05T23:31:25.597Z_
 │   └── workflows/
 │       ├── ci.yml
 │       └── publish.yml
+├── assets/
+│   └── search.js
 ├── docs/
 │   ├── getting-started/
 │   │   └── install.md
@@ -34,12 +36,14 @@ _Generated: 2026-10-05T23:31:25.597Z_
 │   │   ├── links.ts
 │   │   ├── mermaid.ts
 │   │   ├── meta.ts
+│   │   ├── search.ts
 │   │   └── toc.ts
 │   ├── playwright/
 │   │   ├── index.ts
 │   │   ├── manifest-builder.ts
 │   │   └── reporter.ts
 │   ├── renderer/
+│   │   ├── appearance.ts
 │   │   ├── layout.ts
 │   │   ├── page.ts
 │   │   ├── sidebar.ts
@@ -48,8 +52,9 @@ _Generated: 2026-10-05T23:31:25.597Z_
 │   │   ├── default/
 │   │   │   ├── index.ts
 │   │   │   └── theme.css
-│   │   └── minimal/
-│   │       └── theme.css
+│   │   ├── minimal/
+│   │   │   └── theme.css
+│   │   └── appearance.css
 │   ├── utils/
 │   │   ├── fs.ts
 │   │   └── path.ts
@@ -57,12 +62,13 @@ _Generated: 2026-10-05T23:31:25.597Z_
 │   ├── builder.ts
 │   ├── cli.ts
 │   ├── config.ts
-│   ├── dev.ts
 │   ├── globals.d.ts
 │   ├── index.ts
 │   ├── nav.ts
 │   ├── router.ts
 │   ├── scanner.ts
+│   ├── search.ts
+│   ├── serve.ts
 │   ├── server.ts
 │   ├── theme.ts
 │   └── types.ts
@@ -75,6 +81,8 @@ _Generated: 2026-10-05T23:31:25.597Z_
 │   ├── build.test.ts
 │   ├── config.test.ts
 │   ├── router.test.ts
+│   ├── search.integration.mjs
+│   ├── serve.integration.mjs
 │   ├── server-stream-error.test.ts
 │   └── server.test.ts
 ├── .gitignore
@@ -86,6 +94,7 @@ _Generated: 2026-10-05T23:31:25.597Z_
 ├── pnpm-workspace.yaml
 ├── README.md
 ├── schema.json
+├── static-docs.config.json
 ├── tsconfig.json
 └── tsup.config.ts
 ```
@@ -256,6 +265,156 @@ bin/
 docs/superpowers/
 ```
 
+### assets/search.js
+
+```javascript
+(() => {
+  const search = document.querySelector("[data-search-index]");
+  const input = search.querySelector("input");
+  const panel = search.querySelector("div");
+  const status = panel.querySelector("[role=status]");
+  const list = panel.querySelector("ul");
+  let index;
+  let revision = 0;
+
+  function highlightArticle(phrase) {
+    const article = document.querySelector("main article");
+    if (!phrase || !article) return;
+    const pattern = phrase
+      .split(/\s+/)
+      .map((word) => word.replace(/[.*+?^${}()|[\]\\]/g, "\\$&"))
+      .join("\\s+");
+    const matcher = new RegExp(pattern, "giu");
+    const walker = document.createTreeWalker(article, NodeFilter.SHOW_TEXT);
+    const groups = [];
+    let previousBlock;
+    for (let node = walker.nextNode(); node; node = walker.nextNode()) {
+      const parent = node.parentElement;
+      if (parent.closest("script, style, [hidden]")) continue;
+      const block = parent.closest("p, h1, h2, h3, h4, h5, h6, li, pre, th, td, div, article");
+      if (block !== previousBlock) groups.push([]);
+      groups[groups.length - 1].push(node);
+      previousBlock = block;
+    }
+
+    // Match across inline elements, then wrap only text so links and formatting stay intact.
+    for (const nodes of groups) {
+      const text = nodes.map((node) => node.data).join("");
+      const matches = text.matchAll(matcher);
+      let match = matches.next().value;
+      let offset = 0;
+      for (const node of nodes) {
+        if (!match) break;
+        const end = offset + node.length;
+        let tail = node;
+        let cursor = offset;
+        while (match && match.index < end) {
+          const start = Math.max(cursor, match.index);
+          const stop = Math.min(end, match.index + match[0].length);
+          if (start > cursor) tail = tail.splitText(start - cursor);
+          const part = tail;
+          tail = part.splitText(stop - start);
+          const mark = document.createElement("mark");
+          part.replaceWith(mark);
+          mark.append(part);
+          cursor = stop;
+          if (stop < match.index + match[0].length) break;
+          match = matches.next().value;
+        }
+        offset = end;
+      }
+    }
+  }
+  highlightArticle(new URL(location.href).searchParams.get("highlight")?.trim());
+
+  function close() {
+    revision++;
+    panel.hidden = true;
+  }
+
+  async function update() {
+    const query = input.value.trim().toLowerCase();
+    if (!query) return close();
+    const current = ++revision;
+    panel.hidden = false;
+    list.replaceChildren();
+    status.textContent = "Searching…";
+    index ??= fetch(search.dataset.searchIndex, { cache: "force-cache" })
+      .then((response) => {
+        if (!response.ok) throw new Error(`Search index: HTTP ${response.status}`);
+        return response.json();
+      })
+      .catch((error) => {
+        index = undefined;
+        throw error;
+      });
+
+    try {
+      const rows = await index;
+      if (current !== revision) return;
+      let total = 0;
+      for (const { title, heading, text, url } of rows) {
+        const offset = text.toLowerCase().indexOf(query);
+        if (offset < 0 && !`${title} ${heading}`.toLowerCase().includes(query)) continue;
+        if (++total > 20) continue;
+        const link = document.createElement("a");
+        const destination = new URL(url, location.href);
+        destination.searchParams.set("highlight", input.value.trim());
+        link.href = destination.href;
+        link.textContent = heading && heading !== title ? `${title} › ${heading}` : title;
+        if (text) {
+          const snippet = document.createElement("small");
+          const start = Math.max(0, offset - 40);
+          snippet.textContent =
+            (start ? "…" : "") +
+            text.slice(start, start + 140) +
+            (text.length > start + 140 ? "…" : "");
+          link.append(snippet);
+        }
+        const item = document.createElement("li");
+        item.append(link);
+        list.append(item);
+      }
+      status.textContent =
+        total > 20
+          ? `Showing 20 of ${total} results`
+          : total
+            ? `${total} result${total === 1 ? "" : "s"}`
+            : "No results";
+    } catch (error) {
+      if (current !== revision) return;
+      console.error("Documentation search failed", error);
+      status.textContent = "Could not load search. Press Enter to retry.";
+    }
+  }
+
+  input.addEventListener("input", update);
+  input.addEventListener("focus", update);
+  input.addEventListener("keydown", (event) => {
+    if (event.key === "Enter") {
+      const first = list.querySelector("a");
+      if (first && !panel.hidden) first.click();
+      else update();
+    }
+    if (event.key === "ArrowDown" && !panel.hidden && list.firstElementChild) {
+      event.preventDefault();
+      list.querySelector("a").focus();
+    }
+  });
+  search.addEventListener("keydown", (event) => {
+    if (event.key === "Escape") {
+      event.preventDefault();
+      input.focus();
+      close();
+    }
+  });
+  search.addEventListener("focusout", (event) => {
+    if (!search.contains(event.relatedTarget)) close();
+  });
+  list.addEventListener("click", close);
+})();
+```
+
 ### biome.json
 
 ```json
@@ -407,6 +566,12 @@ Where the built site is written. Defaults to `./docs-build`.
 The URL prefix the site is served under. Use `/` for a root deployment or
 `/docs/` when hosting under a subpath.
 
+The local HTTP server respects this prefix too. Run `npx static-docs serve`
+in the directory containing your config to build once and preview the result.
+Add `--watch` to rebuild on project file changes and reload open pages; the
+generated output, dependencies, and Git metadata are ignored. Both modes bind
+to the loopback interface and accept `--config <path>` and `--port <port>`.
+
 ## Routing
 
 ### Automatic scanning
@@ -475,6 +640,16 @@ The build fails if `script` does not exist or `tag` is not a valid custom
 element name. Component routes have no table of contents, and the component
 receives no attributes from the config.
 
+## Appearance
+
+Both built-in themes (`default` and `minimal`) follow the reader's system
+light/dark preference. The **Appearance** selector in the left sidebar footer
+(inside the navigation menu on mobile)
+can override it. Light and Dark are saved in the browser for this site's base
+path; System clears the override and follows future OS changes. Fenced code
+uses the configured `markdown.shikiTheme` in both modes. Custom web components
+inherit the page's `color-scheme` but control their own internal colors.
+
 ## Sidebar
 
 The `sidebar` object controls navigation. Use `exclude` to skip files with glob
@@ -484,6 +659,25 @@ patterns, and `auto` to toggle directory-based grouping.
 
 The `toc` object controls the right-hand "On this page" panel via `enabled`,
 `minDepth`, and `maxDepth`.
+
+## Search
+
+Add `"search": { "enabled": true }` to show a search field in the header on
+every page. By default no search field, script, or index is generated.
+
+The browser downloads one shared JSON index when a reader first types a query.
+Results match page titles, headings, and Markdown text and link directly to the
+matching section, even when the table of contents is disabled. Following a
+result highlights every occurrence of the phrase in the article, ignoring
+case. The `highlight` query parameter preserves those highlights when you
+share the link or open it in a new tab; ordinary links stay unmarked. Component routes
+are searchable by title, not by content rendered at runtime. Pages hidden from
+the sidebar are still published and searchable.
+
+The index URL changes when its contents change. To maximize cache reuse across
+pages and visits, configure your static host to serve `assets/search-*.json`
+with `Cache-Control: public, max-age=31536000, immutable` for public docs.
+Keep HTML revalidatable so readers discover new index URLs.
 
 ## Markdown
 
@@ -609,8 +803,8 @@ sequenceDiagram
 
 - The mermaid runtime is bundled into your output at `/assets/mermaid.min.js`
   and loaded locally — no CDN or network access required.
-- The script is injected **only** on pages that contain a diagram. Pages without
-  diagrams stay 100% zero-JS.
+- The Mermaid script is injected **only** on pages that contain a diagram.
+  Diagrams update when the page switches between light and dark.
 ```
 
 ### evidence-manifest.schema.json
@@ -741,7 +935,7 @@ pre-commit:
 ```json
 {
   "name": "@krizic/static-docs",
-  "version": "0.2.1",
+  "version": "0.2.2",
   "description": "Turn Markdown into a static documentation site.",
   "type": "module",
   "license": "MIT",
@@ -804,7 +998,7 @@ pre-commit:
     "build": "tsup && tsc --emitDeclarationOnly --declaration",
     "dev": "tsup --watch",
     "typecheck": "tsc --noEmit",
-    "test": "vitest run",
+    "test": "vitest run && pnpm run build && node --test tests/*.integration.mjs",
     "check": "biome check .",
     "check:fix": "biome check --write .",
     "schema": "node dist/cli.js schema",
@@ -883,14 +1077,16 @@ navOrder: 0
 # StaticDocs
 
 **StaticDocs** (`@krizic/static-docs`) turns a repository's Markdown files into a
-multi-page, deeply-linked, static documentation site with zero runtime
-JavaScript. Drop a JSON config in your repo root, run one command, and get a
+multi-page, deeply-linked, static documentation site with no runtime
+JavaScript required for navigation. Drop a JSON config in your repo root, run one command, and get a
 folder of HTML, CSS, and assets ready to deploy anywhere.
 
 ## Features
 
-- **Zero-JS output** — sidebar and navigation work with pure CSS.
+- **CSS-only navigation** — long desktop sidebars scroll independently of the article.
+- **Light and dark appearance** — follow the system or save a preference from the sidebar footer.
 - **Deep linking** — every heading gets a slugged, linkable `id`.
+- **Optional full-text search** — set `"search": { "enabled": true }` to search across pages from the header.
 - **Right-hand TOC** — an "On this page" panel generated per document.
 - **Pretty URLs** — `docs/start.md` becomes `/docs/start/`.
 - **Link rewriting** — `[Guide](./other.md)` is rewritten to `/other/`.
@@ -913,35 +1109,26 @@ Create a `static-docs.config.json`, then build:
 npx static-docs build
 ```
 
-Or run the live-reloading dev server:
+To build and serve your project locally (no separate HTTP server needed):
 
 ```bash
-npx static-docs dev --port 4321
+npx static-docs serve
+npx static-docs serve --watch   # rebuild on edits and reload connected browsers
+npx static-docs serve --dir ./dist-docs   # preview existing output without rebuilding
 ```
 
-## Previewing the built site
-
-The build output is plain static files, so any web server works. For a local
-preview without extra tooling:
-
-```bash
-npx static-docs serve            # serves outputDir from the config on :8080
-npx static-docs serve --port 9000 --dir ./dist-docs
-```
-
-`serve` reads `outputDir` and `basePath` from `static-docs.config.json`
-(`--dir` overrides the directory), redirects directory URLs to their
-canonical trailing-slash form, and refuses path traversal outside the served
-root. It exits with code 1 when there is nothing to serve, so it is safe to
-wire into scripts after a build.
+Build and watch modes use the config in the current directory; `--dir` needs no config. Use `--config <path>`
+for another project or `--port <port>` to override port 4321. Open the local
+URL printed by the CLI and press Ctrl+C to stop. To preview this library's own
+documentation from a checkout, run `pnpm run build` then `node dist/cli.js serve --watch`.
 
 ## Commands
 
 | Command | Description |
 |---------|-------------|
 | `static-docs build` | Build the site into `outputDir`. |
-| `static-docs dev`   | Watch and serve with live reload. |
-| `static-docs serve` | Serve the built site over HTTP. |
+| `static-docs serve` | Build and host locally; add `--watch` for live reload. |
+| `static-docs dev`   | Alias for `serve --watch`. |
 | `static-docs schema`| Emit a JSON Schema for the config file. |
 | `static-docs schema --manifest` | Emit a JSON Schema for the evidence manifest. |
 
@@ -1119,6 +1306,22 @@ inlined at build time from `package.json` as `__PKG_VERSION__`.
         "default",
         "minimal"
       ]
+    },
+    "search": {
+      "default": {
+        "enabled": false
+      },
+      "type": "object",
+      "properties": {
+        "enabled": {
+          "default": false,
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "enabled"
+      ],
+      "additionalProperties": false
     },
     "customCss": {
       "type": "string"
@@ -1322,6 +1525,7 @@ inlined at build time from `package.json` as `__PKG_VERSION__`.
     "basePath",
     "exclude",
     "theme",
+    "search",
     "sidebar",
     "toc",
     "markdown"
@@ -1501,6 +1705,7 @@ import { buildNavTree } from "./nav.js";
 import { parseMarkdown } from "./parser/index.js";
 import { renderComponentPage, renderPage } from "./renderer/page.js";
 import { resolveRoutes } from "./router.js";
+import { writeSearchIndex } from "./search.js";
 import { compileTheme } from "./theme.js";
 import type { FileNode, ParsedMarkdown } from "./types.js";
 import { outputFile } from "./utils/fs.js";
@@ -1522,23 +1727,26 @@ export async function build(configPath = "static-docs.config.json"): Promise<Bui
   await rm(config.outputDirAbs, { recursive: true, force: true });
 
   const assetVersion = Date.now().toString(36);
-  const rendered: { file: FileNode; parsed: ParsedMarkdown }[] = [];
+  const parsedPages = new Map<FileNode, ParsedMarkdown>();
+  for (const file of files) {
+    if (!file.component && !file.evidence) parsedPages.set(file, await parseMarkdown(file, config));
+  }
+  const searchIndex = config.search.enabled
+    ? await writeSearchIndex(config, files, parsedPages)
+    : undefined;
   for (const file of files) {
     const outPath = path.join(config.outputDirAbs, outFileFor(file.routePath));
-    if (file.evidence) {
-      await outputFile(outPath, await renderEvidencePage({ file, navTree, config, assetVersion }));
-      continue;
-    }
-    if (file.component) {
-      await outputFile(outPath, renderComponentPage({ file, navTree, config, assetVersion }));
-      continue;
-    }
-    const parsed = await parseMarkdown(file, config);
-    const html = renderPage({ file, parsed, navTree, config, assetVersion });
+    const ctx = { file, navTree, config, assetVersion, searchIndex };
+    const parsed = parsedPages.get(file);
+    const html = file.evidence
+      ? await renderEvidencePage(ctx)
+      : parsed
+        ? renderPage({ ...ctx, parsed })
+        : renderComponentPage(ctx);
     await outputFile(outPath, html);
-    rendered.push({ file, parsed });
   }
 
+  const rendered = Array.from(parsedPages, ([file, parsed]) => ({ file, parsed }));
   await copyAssets(rendered, config);
   await copyComponentScripts(files, config);
   await copyEvidenceAssets(files, config);
@@ -1561,9 +1769,9 @@ import { writeFile } from "node:fs/promises";
 import { cac } from "cac";
 import { build } from "./builder.js";
 import { toJsonSchema } from "./config.js";
-import { dev } from "./dev.js";
 import { toEvidenceManifestJsonSchema } from "./evidence/manifest.js";
-import { serve } from "./server.js";
+import { serve } from "./serve.js";
+import { serve as serveDirectory } from "./server.js";
 
 const cli = cac("static-docs");
 
@@ -1581,36 +1789,38 @@ cli
     }
   });
 
+async function startServer(
+  options: { config: string; port: string | number; dir?: string },
+  watch: boolean,
+) {
+  try {
+    if (options.dir) {
+      if (watch) throw new Error("--watch rebuilds project sources and cannot be used with --dir");
+      await serveDirectory({ dir: options.dir, port: Number(options.port) });
+      return;
+    }
+    await serve(options.config, Number(options.port), watch);
+  } catch (err) {
+    console.error(`[static-docs] ${(err as Error).message}`);
+    process.exit(1);
+  }
+}
+
+cli
+  .command("serve", "Build and serve the documentation locally")
+  .option("--config <path>", "Path to config file", { default: "static-docs.config.json" })
+  .option("--port <port>", "Port", { default: 4321 })
+  .option("--watch", "Rebuild and live-reload when project files change")
+  .option("--dir <path>", "Serve this prebuilt directory without rebuilding")
+  .action((options) => startServer(options, Boolean(options.watch)));
+
 cli
   .command("dev", "Start the dev server with live reload")
   .option("--config <path>", "Path to config file", {
     default: "static-docs.config.json",
   })
   .option("--port <port>", "Port", { default: 4321 })
-  .action(async (options: { config: string; port: number }) => {
-    try {
-      await dev(options.config, Number(options.port));
-    } catch (err) {
-      console.error(`[static-docs] ${(err as Error).message}`);
-      process.exit(1);
-    }
-  });
-
-cli
-  .command("serve", "Serve the built site over HTTP")
-  .option("--config <path>", "Path to config file", {
-    default: "static-docs.config.json",
-  })
-  .option("--port <port>", "Port", { default: 8080 })
-  .option("--dir <path>", "Directory to serve (overrides the config's outputDir)")
-  .action(async (options: { config: string; port: number; dir?: string }) => {
-    try {
-      await serve({ config: options.config, port: Number(options.port), dir: options.dir });
-    } catch (err) {
-      console.error(`[static-docs] ${(err as Error).message}`);
-      process.exit(1);
-    }
-  });
+  .action((options) => startServer(options, true));
 
 cli
   .command("schema", "Write JSON Schema for the config to schema.json")
@@ -1696,6 +1906,7 @@ export const ConfigSchema = z.object({
   version: VersionSchema.optional(),
   exclude: z.array(z.string()).default([]),
   theme: z.enum(["default", "minimal"]).default("default"),
+  search: z.object({ enabled: z.boolean().default(false) }).default({ enabled: false }),
   customCss: z.string().optional(),
   routes: z.array(RouteSchema).optional(),
   componentRoutes: z.array(ComponentRouteSchema).optional(),
@@ -1785,82 +1996,6 @@ async function resolveVersion(
 
 export function toJsonSchema(): unknown {
   return z.toJSONSchema(ConfigSchema);
-}
-```
-
-### src/dev.ts
-
-```typescript
-import http from "node:http";
-import path from "node:path";
-import chokidar from "chokidar";
-import { build } from "./builder.js";
-import { loadConfig } from "./config.js";
-import { createStaticHandler } from "./server.js";
-
-const RELOAD_SNIPPET = `<script>
-(function(){var s=new EventSource("/__reload");s.onmessage=function(){location.reload()};})();
-</script>`;
-
-export async function dev(configPath = "static-docs.config.json", port = 4321): Promise<void> {
-  const config = await loadConfig(configPath);
-  const outDir = config.outputDirAbs;
-  const clients = new Set<http.ServerResponse>();
-
-  async function rebuild() {
-    try {
-      await build(configPath);
-    } catch (err) {
-      console.error("[static-docs] build error:", (err as Error).message);
-    }
-  }
-  await rebuild();
-
-  const handler = createStaticHandler({
-    root: outDir,
-    basePath: config.basePath,
-    transformHtml: (html) => html.replace("</body>", `${RELOAD_SNIPPET}</body>`),
-  });
-
-  const server = http.createServer((req, res) => {
-    const url = (req.url || "/").split("?")[0];
-    // Matched before basePath stripping: the injected snippet always requests
-    // "/__reload", regardless of the configured basePath.
-    if (url === "/__reload") {
-      res.writeHead(200, {
-        "Content-Type": "text/event-stream",
-        "Cache-Control": "no-cache",
-        Connection: "keep-alive",
-      });
-      res.write("\n");
-      clients.add(res);
-      req.on("close", () => clients.delete(res));
-      return;
-    }
-    handler(req, res);
-  });
-
-  server.listen(port, () => {
-    console.log(`[static-docs] dev server → http://localhost:${port}`);
-  });
-
-  const watchTargets = ["**/*.md", path.basename(configPath)];
-  if (config.customCss) watchTargets.push(config.customCss);
-  for (const r of config.componentRoutes ?? []) {
-    watchTargets.push(r.script);
-  }
-  for (const g of config.evidenceGalleries ?? []) {
-    watchTargets.push(path.join(g.source, "**/*"));
-  }
-  const watcher = chokidar.watch(watchTargets, {
-    cwd: config.rootDir,
-    ignoreInitial: true,
-    ignored: ["**/node_modules/**", "**/docs-build/**", "**/.git/**"],
-  });
-  watcher.on("all", async () => {
-    await rebuild();
-    for (const res of clients) res.write("data: reload\n\n");
-  });
 }
 ```
 
@@ -2077,6 +2212,7 @@ export interface EvidencePageContext {
   navTree: NavNode[];
   config: ResolvedConfig;
   assetVersion?: string;
+  searchIndex?: string;
 }
 
 function esc(s: string): string {
@@ -2238,6 +2374,7 @@ ${entries.map((e) => modalHtml(e, missing)).join("\n")}
     tocHtml: "",
     showToc: false,
     assetVersion,
+    searchIndex: ctx.searchIndex,
     version: config.versionString,
     fullBleed: true,
     headExtra: `<link rel="stylesheet" href="${esc(`${routeBase}/${GALLERY_CSS_FILENAME}`)}${v}">`,
@@ -2473,10 +2610,11 @@ import remarkRehype from "remark-rehype";
 import remarkSmartypants from "remark-smartypants";
 import { unified } from "unified";
 import type { ResolvedConfig } from "../config.js";
-import type { AssetRef, FileNode, ParsedMarkdown, TocEntry } from "../types.js";
+import type { AssetRef, FileNode, ParsedMarkdown, SearchSection, TocEntry } from "../types.js";
 import { rehypeRewriteLinks } from "./links.js";
 import { type MermaidState, rehypeMermaid } from "./mermaid.js";
 import { extractMeta } from "./meta.js";
+import { rehypeCollectSearch } from "./search.js";
 import { nestToc, rehypeCollectToc } from "./toc.js";
 
 /** No-op unified plugin used to conditionally skip remark plugins. */
@@ -2492,6 +2630,7 @@ export async function parseMarkdown(
   const { data: frontmatter } = extractMeta(raw);
 
   const tocFlat: TocEntry[] = [];
+  const searchSections: SearchSection[] | undefined = config.search.enabled ? [] : undefined;
   const assets: AssetRef[] = [];
   const mermaidState: MermaidState = { found: false };
   const currentRelDir = path.posix.dirname(file.relativePath);
@@ -2506,6 +2645,7 @@ export async function parseMarkdown(
     .use(smart)
     .use(remarkRehype, { allowDangerousHtml: true })
     .use(rehypeSlug)
+    .use(rehypeCollectSearch, searchSections)
     .use(rehypeAutolinkHeadings, { behavior: "wrap" })
     .use(rehypeMermaid, mermaidState)
     .use(rehypePrettyCode, {
@@ -2530,6 +2670,7 @@ export async function parseMarkdown(
   const fileVal = await processor.process(raw);
   return {
     html: String(fileVal),
+    searchSections,
     toc: nestToc(tocFlat),
     frontmatter,
     assets,
@@ -2707,6 +2848,44 @@ export function extractMeta(raw: string): {
 } {
   const parsed = matter(raw);
   return { content: parsed.content, data: parsed.data as Frontmatter };
+}
+```
+
+### src/parser/search.ts
+
+```typescript
+import type { Root, RootContent } from "hast";
+import { toString as nodeText } from "hast-util-to-string";
+import type { SearchSection } from "../types.js";
+
+export function rehypeCollectSearch(sections?: SearchSection[]) {
+  return (tree: Root) => {
+    if (!sections) return;
+    const collected = sections;
+    let heading = "";
+    let slug = "";
+    let parts: string[] = [];
+    function finish() {
+      const text = parts.join("").replace(/\s+/g, " ").trim();
+      if (text || heading) collected.push({ heading, slug, text });
+      parts = [];
+    }
+    function collect(node: RootContent) {
+      if (node.type === "text") parts.push(node.value);
+      if (node.type !== "element") return;
+      if (/^h[1-6]$/.test(node.tagName)) {
+        finish();
+        heading = nodeText(node);
+        slug = String(node.properties.id ?? "");
+        return;
+      }
+      if (node.tagName === "img") parts.push(String(node.properties.alt ?? ""));
+      for (const child of node.children) collect(child);
+      if (/^(p|li|td|th|br|div|pre|blockquote)$/.test(node.tagName)) parts.push(" ");
+    }
+    for (const child of tree.children) collect(child);
+    finish();
+  };
 }
 ```
 
@@ -3135,10 +3314,80 @@ export default class EvidenceReporter implements Reporter {
 }
 ```
 
+### src/renderer/appearance.ts
+
+```typescript
+// Runs before the stylesheet so a saved choice is applied on the first paint.
+export const appearanceScript = `<script>
+(() => {
+  const root = document.documentElement;
+  const key = "static-docs:appearance:" + root.dataset.siteBase;
+  const media = matchMedia("(prefers-color-scheme: dark)");
+  let choice = "system";
+  function apply(value) {
+    choice = value === "dark" || value === "light" ? value : "system";
+    root.dataset.appearance = choice;
+    const effective = choice === "system" ? (media.matches ? "dark" : "light") : choice;
+    if (root.dataset.colorMode !== effective) {
+      root.dataset.colorMode = effective;
+      document.dispatchEvent(new Event("docs-color-mode"));
+    }
+    for (const select of document.querySelectorAll("[data-docs-appearance]")) select.value = choice;
+  }
+  try { apply(localStorage.getItem(key)); }
+  catch (error) { console.warn("Appearance preference unavailable:", error); apply("system"); }
+  media.addEventListener("change", () => apply(choice));
+  window.addEventListener("storage", event => {
+    if (event.key === key || event.key === null) apply(event.newValue);
+  });
+  document.addEventListener("DOMContentLoaded", () => {
+    for (const select of document.querySelectorAll("[data-docs-appearance]")) {
+      select.value = choice;
+      select.closest("footer").hidden = false;
+      select.addEventListener("change", () => {
+        apply(select.value);
+        try {
+          if (choice === "system") localStorage.removeItem(key);
+          else localStorage.setItem(key, choice);
+        } catch (error) { console.warn("Appearance preference could not be saved:", error); }
+      });
+    }
+  });
+})();
+</script>`;
+
+export const diagramScript = `<script>
+(() => {
+  const nodes = [...document.querySelectorAll("pre.mermaid")];
+  const sources = nodes.map(node => node.textContent);
+  let rendering = false;
+  async function render() {
+    if (rendering) return;
+    rendering = true;
+    try {
+      let mode;
+      do {
+        mode = document.documentElement.dataset.colorMode;
+        mermaid.initialize({ startOnLoad: false, theme: mode === "dark" ? "dark" : "default" });
+        nodes.forEach((node, i) => {
+          node.removeAttribute("data-processed");
+          node.textContent = sources[i];
+        });
+        await mermaid.run({ nodes });
+      } while (mode !== document.documentElement.dataset.colorMode);
+    } finally { rendering = false; }
+  }
+  document.addEventListener("docs-color-mode", render);
+  render();
+})();
+</script>`;
+```
+
 ### src/renderer/layout.ts
 
 ```typescript
 import { withBase } from "../utils/path.js";
+import { appearanceScript, diagramScript } from "./appearance.js";
 
 export interface LayoutData {
   title: string;
@@ -3150,6 +3399,7 @@ export interface LayoutData {
   tocHtml: string;
   showToc: boolean;
   assetVersion?: string;
+  searchIndex?: string;
   mermaid?: boolean;
   version?: string;
   fullBleed?: boolean; // content fills the main column instead of a prose article
@@ -3183,11 +3433,22 @@ export function htmlShell(d: LayoutData): string {
   const mermaidSrc = withBase("assets/mermaid.min.js", d.basePath);
   const mermaidScript = d.mermaid
     ? `<script src="${mermaidSrc}${d.assetVersion ? `?v=${d.assetVersion}` : ""}"></script>
-<script>mermaid.initialize({ startOnLoad: true, theme: "default" });</script>`
+${diagramScript}`
     : "";
 
   const versionBadge = d.version
     ? `<span class="site-version">${esc(formatVersion(d.version))}</span>`
+    : "";
+  const search = d.searchIndex
+    ? `
+  <div role="search" data-search-index="${esc(d.searchIndex)}" class="relative ml-auto min-w-0 w-52">
+    <input type="search" aria-label="Search documentation" placeholder="Search docs…" class="w-full rounded border border-slate-300 bg-white px-3 py-1 text-sm">
+    <div hidden class="absolute right-0 top-full mt-2 max-h-[60vh] w-96 max-w-[90vw] overflow-auto rounded border border-slate-200 bg-white p-3 text-sm text-slate-900 shadow-lg">
+      <p role="status" class="text-slate-600"></p>
+      <ul class="[&_a]:block [&_a]:rounded [&_a]:p-2 [&_a:hover]:bg-slate-100 [&_small]:block [&_small]:text-slate-600"></ul>
+    </div>
+  </div>
+  <script defer src="${esc(withBase("assets/search.js", d.basePath))}"></script>`
     : "";
 
   const mainClass = d.fullBleed
@@ -3195,31 +3456,41 @@ export function htmlShell(d: LayoutData): string {
     : "min-w-0 flex-1 px-6 py-12 md:px-12";
   const mainInner = d.fullBleed
     ? d.contentHtml
-    : `<article class="prose prose-slate max-w-none">${d.contentHtml}</article>`;
+    : `<article class="prose prose-slate night:prose-invert max-w-none">${d.contentHtml}</article>`;
+  const sidebarFooter = `<footer hidden class="shrink-0 border-t border-slate-200 py-3 text-sm text-slate-600">
+    <label class="flex items-center justify-between gap-2">Appearance
+      <select data-docs-appearance class="rounded border border-slate-300 bg-white px-2 py-1 text-slate-900">
+        <option value="system">System</option><option value="light">Light</option><option value="dark">Dark</option>
+      </select>
+    </label>
+  </footer>`;
 
   return `<!DOCTYPE html>
-<html lang="en">
+<html lang="en" data-site-base="${esc(base)}">
 <head>
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>${esc(d.title)} | ${esc(d.siteName)}</title>
 ${meta}
+${appearanceScript}
 <link rel="stylesheet" href="${themeHref}">
 ${d.headExtra ?? ""}
 </head>
-<body class="bg-white text-slate-900 antialiased">
+<body class="flex min-h-screen flex-col bg-white text-slate-900 antialiased">
 <header class="sticky top-0 z-50 flex items-center gap-3 border-b border-slate-200 bg-white/90 px-4 py-3 backdrop-blur md:px-8">
   <details class="md:hidden">
     <summary class="cursor-pointer list-none select-none rounded p-2 hover:bg-slate-100 [&::-webkit-details-marker]:hidden">&#9776;</summary>
-    <div class="absolute left-0 top-full max-h-[80vh] w-72 overflow-y-auto border-b border-r border-slate-200 bg-white p-4 shadow-lg">
-      <nav class="site-nav">${d.sidebarHtml}</nav>
+    <div class="absolute left-0 top-full flex max-h-[80dvh] w-72 flex-col border-b border-r border-slate-200 bg-white px-4 pt-4 shadow-lg">
+      <nav class="site-nav min-h-0 overflow-y-auto overscroll-y-contain">${d.sidebarHtml}</nav>
+      ${sidebarFooter}
     </div>
   </details>
-  <a href="${base}" class="text-lg font-semibold tracking-tight">${esc(d.siteName)}</a>${versionBadge}
+  <a href="${base}" class="text-lg font-semibold tracking-tight">${esc(d.siteName)}</a>${versionBadge}${search}
 </header>
-<div class="flex w-full">
-  <aside class="hidden md:block w-72 shrink-0 border-r border-slate-200 px-4 py-12">
-    <div class="sticky top-20"><nav class="site-nav">${d.sidebarHtml}</nav></div>
+<div class="flex w-full flex-1">
+  <aside class="sticky top-16 hidden h-[calc(100dvh-4rem)] w-72 shrink-0 self-start flex-col border-r border-slate-200 px-4 pt-12 md:flex">
+    <nav class="site-nav min-h-0 flex-1 overflow-y-auto overscroll-y-contain">${d.sidebarHtml}</nav>
+    ${sidebarFooter}
   </aside>
   <main class="${mainClass}">${mainInner}</main>
   ${tocAside}
@@ -3247,15 +3518,21 @@ export interface PageContext {
   navTree: NavNode[];
   config: ResolvedConfig;
   assetVersion?: string;
+  searchIndex?: string;
+}
+
+export function pageTitle(
+  file: FileNode,
+  config: ResolvedConfig,
+  title = file.frontmatter.title,
+): string {
+  return String(title || file.routePath.split("/").filter(Boolean).pop() || config.siteName);
 }
 
 export function renderPage(ctx: PageContext): string {
   const { file, parsed, navTree, config } = ctx;
   const fm = parsed.frontmatter;
-  const title =
-    (fm.title && String(fm.title)) ||
-    file.routePath.split("/").filter(Boolean).pop() ||
-    config.siteName;
+  const title = pageTitle(file, config, fm.title);
   const showToc = config.toc.enabled && fm.toc !== false && parsed.toc.length > 0;
 
   return htmlShell({
@@ -3268,6 +3545,7 @@ export function renderPage(ctx: PageContext): string {
     tocHtml: renderToc(parsed.toc),
     showToc,
     assetVersion: ctx.assetVersion,
+    searchIndex: ctx.searchIndex,
     mermaid: parsed.hasMermaid,
     version: config.versionString,
   });
@@ -3278,6 +3556,7 @@ export interface ComponentPageContext {
   navTree: NavNode[];
   config: ResolvedConfig;
   assetVersion?: string;
+  searchIndex?: string;
 }
 
 function esc(s: string): string {
@@ -3314,6 +3593,7 @@ export function renderComponentPage(ctx: ComponentPageContext): string {
     assetVersion: ctx.assetVersion,
     version: config.versionString,
     fullBleed: true,
+    searchIndex: ctx.searchIndex,
     bodyScript: `<script type="module" src="${esc(src)}"></script>`,
   });
 }
@@ -3591,11 +3871,160 @@ async function readFrontmatter(file: string): Promise<Frontmatter> {
 }
 ```
 
+### src/search.ts
+
+```typescript
+import { createHash } from "node:crypto";
+import { readFile } from "node:fs/promises";
+import path from "node:path";
+import type { ResolvedConfig } from "./config.js";
+import { pageTitle } from "./renderer/page.js";
+import type { FileNode, ParsedMarkdown } from "./types.js";
+import { outputFile } from "./utils/fs.js";
+import { withBase } from "./utils/path.js";
+
+export async function writeSearchIndex(
+  config: ResolvedConfig,
+  files: FileNode[],
+  parsedPages: Map<FileNode, ParsedMarkdown>,
+) {
+  const rows = files.flatMap((file) => {
+    const parsed = parsedPages.get(file);
+    const title = pageTitle(file, config, parsed?.frontmatter.title);
+    const url = withBase(file.routePath.replace(/\/$/, "") + "/", config.basePath);
+    const sections = parsed?.searchSections;
+    if (!sections?.length) return [{ title, url, heading: "", text: "" }];
+    return sections.map(({ heading, slug, text }) => ({
+      title,
+      heading,
+      text,
+      url: slug ? `${url}#${encodeURIComponent(slug)}` : url,
+    }));
+  });
+  const json = JSON.stringify(rows);
+  const hash = createHash("sha256").update(json).digest("hex").slice(0, 16);
+  const name = `assets/search-${hash}.json`;
+  await outputFile(path.join(config.outputDirAbs, name), json);
+  const script = await readFile(new URL("../assets/search.js", import.meta.url), "utf8");
+  await outputFile(path.join(config.outputDirAbs, "assets/search.js"), script);
+  return withBase(name, config.basePath);
+}
+```
+
+### src/serve.ts
+
+```typescript
+import { once } from "node:events";
+import http from "node:http";
+import path from "node:path";
+import chokidar from "chokidar";
+import { build } from "./builder.js";
+import type { ResolvedConfig } from "./config.js";
+import { createStaticHandler } from "./server.js";
+
+const reloadScript = `<script>new EventSource("/__reload").onmessage=()=>location.reload();</script>`;
+
+function base(config: ResolvedConfig) {
+  const prefix = config.basePath.split("/").filter(Boolean).join("/");
+  return prefix ? `/${prefix}/` : "/";
+}
+
+function inside(root: string, file: string) {
+  const rel = path.relative(root, file);
+  return rel !== ".." && !rel.startsWith(`..${path.sep}`) && !path.isAbsolute(rel);
+}
+
+export async function serve(configPath: string, port: number, watch: boolean) {
+  if (!Number.isInteger(port) || port < 0 || port > 65535) throw new Error("Invalid port");
+  let { config } = await build(configPath);
+  const handlerForConfig = () =>
+    createStaticHandler({
+      root: config.outputDirAbs,
+      basePath: config.basePath,
+      transformHtml: watch
+        ? (html) => html.replace("</body>", reloadScript + "</body>")
+        : undefined,
+    });
+  let handler = handlerForConfig();
+  const clients = new Set<http.ServerResponse>();
+  const server = http.createServer((req, res) => {
+    if (watch && req.url === "/__reload") {
+      res.writeHead(200, { "Content-Type": "text/event-stream", "Cache-Control": "no-cache" });
+      res.write("\n");
+      clients.add(res);
+      res.on("close", () => clients.delete(res));
+      return;
+    }
+    handler(req, res);
+  });
+
+  if (watch) {
+    function externalInputs(cfg: ResolvedConfig) {
+      return [
+        ...(cfg.routes ?? []).map((r) => r.source),
+        ...(cfg.componentRoutes ?? []).map((r) => r.script),
+        ...(cfg.evidenceGalleries ?? []).map((g) => g.source),
+        ...(cfg.customCss ? [cfg.customCss] : []),
+        ...(typeof cfg.version === "object" ? [cfg.version.file] : []),
+      ]
+        .map((file) => path.resolve(cfg.rootDir, file))
+        .filter((file) => !inside(cfg.rootDir, file));
+    }
+    let external = externalInputs(config);
+    const watcher = chokidar.watch([config.rootDir, ...external], {
+      ignoreInitial: true,
+      followSymlinks: false,
+      ignored: (file) =>
+        inside(config.outputDirAbs, file) || [".git", "node_modules"].includes(path.basename(file)),
+    });
+    let running = false;
+    let dirty = false;
+    let timer: NodeJS.Timeout;
+    async function rebuild() {
+      if (running) return;
+      running = true;
+      try {
+        while (dirty) {
+          dirty = false;
+          try {
+            ({ config } = await build(configPath));
+            handler = handlerForConfig();
+            const next = externalInputs(config);
+            await watcher.unwatch(external.filter((file) => !next.includes(file)));
+            watcher.add(next.filter((file) => !external.includes(file)));
+            external = next;
+            for (const client of clients) client.write("data: reload\n\n");
+          } catch (error) {
+            console.error("[static-docs] rebuild failed:", error);
+          }
+        }
+      } finally {
+        running = false;
+      }
+    }
+    watcher.on("all", () => {
+      dirty = true;
+      clearTimeout(timer);
+      timer = setTimeout(rebuild, 100);
+    });
+    watcher.on("error", (err) => console.error("[static-docs] watcher error:", err));
+    await once(watcher, "ready");
+  }
+  server.listen(port, "127.0.0.1");
+  await once(server, "listening");
+  const address = server.address();
+  if (!address || typeof address === "string") throw new Error("Expected a TCP server address");
+  console.log(
+    `[static-docs] ${watch ? "watching" : "serving"} → http://127.0.0.1:${address.port}${base(config)}`,
+  );
+}
+```
+
 ### src/server.ts
 
 ```typescript
 import { createReadStream } from "node:fs";
-import { readFile, stat } from "node:fs/promises";
+import { readFile, realpath, stat } from "node:fs/promises";
 import http from "node:http";
 import path from "node:path";
 import { loadConfig } from "./config.js";
@@ -3656,6 +4085,14 @@ function directoryLocation(
 
 type ResolvedRequest = { file: string } | { redirect: string } | { status: 400 | 403 | 404 };
 
+async function containedFile(root: string, candidate: string): Promise<ResolvedRequest> {
+  const [base, file] = await Promise.all([realpath(root), realpath(candidate)]);
+  const relative = path.relative(base, file);
+  return relative === ".." || relative.startsWith(`..${path.sep}`) || path.isAbsolute(relative)
+    ? { status: 403 }
+    : { file };
+}
+
 /**
  * Resolves a request path to a file to serve, a redirect to perform, or an
  * error status. Escapes above `root` (path traversal) yield 403, malformed
@@ -3700,10 +4137,10 @@ async function resolveRequest(
     if (!rawPath.endsWith("/")) {
       return { redirect: directoryLocation(root, basePath, candidate, query) };
     }
-    return { file: indexFile };
+    return containedFile(root, indexFile);
   }
 
-  return { file: candidate };
+  return containedFile(root, candidate);
 }
 
 /**
@@ -3885,6 +4322,44 @@ function runTailwind(input: string, output: string): Promise<void> {
 }
 ```
 
+### src/themes/appearance.css
+
+```css
+@custom-variant night {
+  &:where([data-appearance="dark"], [data-appearance="dark"] *) { @slot; }
+  @media (prefers-color-scheme: dark) {
+    &:where(html:not([data-appearance="light"]), html:not([data-appearance="light"]) *) { @slot; }
+  }
+}
+
+:root {
+  color-scheme: light;
+  @variant night {
+    color-scheme: dark;
+    --color-white: #111827;
+    --color-slate-100: #253247;
+    --color-slate-200: #36445a;
+    --color-slate-300: #64748b;
+    --color-slate-400: #a4b2c5;
+    --color-slate-500: #b2bfd0;
+    --color-slate-600: #cbd5e1;
+    --color-slate-700: #dce5ef;
+    --color-slate-900: #f1f5f9;
+    --color-brand-500: #075985;
+    --color-brand-600: #7dd3fc;
+
+    & .prose :not(pre) > code, & .prose thead {
+      background: #233044;
+      color: #e2e8f0;
+    }
+    & .prose tbody tr:nth-child(even) { background: #192334; }
+    & .prose thead th { color: #e2e8f0; }
+    & .prose :is(table, thead th, tbody td) { border-color: #475569; }
+    & .prose mark { background: #fde68a; color: #1c1917; }
+  }
+}
+```
+
 ### src/themes/default/index.ts
 
 ```typescript
@@ -3895,6 +4370,7 @@ export const meta = { name: "default", description: "Clean Tailwind docs theme" 
 
 ```css
 @import "tailwindcss";
+@import "../appearance.css";
 @plugin "@tailwindcss/typography";
 
 @theme {
@@ -4101,6 +4577,7 @@ export const meta = { name: "default", description: "Clean Tailwind docs theme" 
 
 ```css
 @import "tailwindcss";
+@import "../appearance.css";
 @plugin "@tailwindcss/typography";
 
 @theme {
@@ -4315,11 +4792,18 @@ export interface AssetRef {
 }
 
 export interface ParsedMarkdown {
+  searchSections?: SearchSection[];
   html: string;
   toc: TocEntry[];
   frontmatter: Frontmatter;
   assets: AssetRef[]; // local assets referenced in the md
   hasMermaid: boolean; // true if the page contains a mermaid diagram
+}
+
+export interface SearchSection {
+  heading: string;
+  slug: string;
+  text: string;
 }
 ```
 
@@ -4404,6 +4888,17 @@ export function outFileFor(routePath: string): string {
 export function withBase(routePath: string, basePath: string): string {
   const base = basePath.endsWith("/") ? basePath : `${basePath}/`;
   return (base + routePath.replace(/^\/+/, "")).replace(/\/+/g, "/");
+}
+```
+
+### static-docs.config.json
+
+```json
+{
+  "$schema": "./schema.json",
+  "siteName": "StaticDocs",
+  "search": { "enabled": true },
+  "exclude": ["LLM.md", "docs/superpowers/**"]
 }
 ```
 
@@ -5236,6 +5731,137 @@ describe("resolveRoutes with evidenceGalleries", () => {
 });
 ```
 
+### tests/search.integration.mjs
+
+```javascript
+import assert from "node:assert/strict";
+import { mkdtemp, readdir, readFile, rm, writeFile } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import path from "node:path";
+import test from "node:test";
+import { build } from "../dist/index.js";
+
+test("search is optional, shared across routes, and versioned by content", async (t) => {
+  const root = await mkdtemp(path.join(tmpdir(), "static-docs-search-"));
+  t.after(() => rm(root, { recursive: true, force: true }));
+  const config = {
+    basePath: "/manual/",
+    routes: [{ path: "/nested/guide", source: "guide.md" }],
+    componentRoutes: [{ path: "/tool", title: "Workbench", tag: "doc-tool", script: "tool.js" }],
+    toc: { enabled: false },
+  };
+  const configPath = path.join(root, "config.json");
+  const output = path.join(root, "docs-build");
+  const generate = async () => {
+    await writeFile(configPath, JSON.stringify(config));
+    await build(configPath);
+    return readFile(path.join(output, "nested/guide/index.html"), "utf8");
+  };
+  const markdown = "Intro text\n\n## Setup\n\nFirst section\n\n## Setup\n\nSecond **section**.";
+  await writeFile(path.join(root, "guide.md"), markdown);
+  await writeFile(path.join(root, "tool.js"), "export {};");
+  assert.doesNotMatch(await generate(), /data-search-index/);
+  assert.ok(!(await readdir(output)).includes("assets"));
+
+  config.search = { enabled: true };
+  const indexUrl = (html) => {
+    const url = html.match(/data-search-index="([^"]+)"/)?.[1];
+    assert.match(url ?? "", /^\/manual\/assets\/search-[a-f0-9]+\.json$/);
+    return url;
+  };
+  const first = indexUrl(await generate());
+  assert.equal(indexUrl(await readFile(path.join(output, "tool/index.html"), "utf8")), first);
+  const rows = JSON.parse(
+    await readFile(path.join(output, first.slice("/manual/".length)), "utf8"),
+  );
+  assert.ok(
+    rows.some(
+      (row) => row.url === "/manual/nested/guide/#setup-1" && row.text === "Second section.",
+    ),
+  );
+  assert.ok(rows.some((row) => row.url === "/manual/nested/guide/" && row.text === "Intro text"));
+  assert.ok(rows.some((row) => row.url === "/manual/tool/" && row.title === "Workbench"));
+  assert.equal(indexUrl(await generate()), first);
+  await writeFile(path.join(root, "guide.md"), markdown + " Changed.");
+  assert.notEqual(indexUrl(await generate()), first);
+});
+```
+
+### tests/serve.integration.mjs
+
+```javascript
+import assert from "node:assert/strict";
+import { spawn } from "node:child_process";
+import { once } from "node:events";
+import { mkdtemp, rm, writeFile } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import path from "node:path";
+import test from "node:test";
+import { setTimeout as delay } from "node:timers/promises";
+import { fileURLToPath } from "node:url";
+
+const cli = fileURLToPath(new URL("../dist/cli.js", import.meta.url));
+
+for (const mode of ["serve", "serve --watch", "dev"]) {
+  test(`consumer CLI: ${mode}`, { timeout: 20000 }, async (t) => {
+    const root = await mkdtemp(path.join(tmpdir(), "static-docs-serve-"));
+    t.after(() => rm(root, { force: true, recursive: true }));
+    await writeFile(
+      path.join(root, "docs.json"),
+      JSON.stringify({ basePath: "/manual/", outputDir: "public" }),
+    );
+    await writeFile(path.join(root, "README.md"), "# Original\n");
+    const child = spawn(
+      process.execPath,
+      [cli, ...mode.split(" "), "--config", "docs.json", "--port", "0"],
+      { cwd: root },
+    );
+    t.after(async () => {
+      if (child.exitCode === null && child.signalCode === null) {
+        const stopped = once(child, "exit");
+        child.kill();
+        await stopped;
+      }
+    });
+    let logs = "";
+    child.stderr.on("data", (chunk) => {
+      logs += chunk;
+    });
+    const url = await new Promise((resolve, reject) => {
+      child.once("exit", () => reject(new Error(logs)));
+      child.stdout.on("data", (chunk) => {
+        logs += chunk;
+        const match = logs.match(/http:\/\/[^ \n]+:\d+\/manual\//);
+        if (match) resolve(match[0]);
+      });
+    });
+    const html = await (await fetch(url)).text();
+    assert.match(html, /Original/);
+    assert.equal(html.includes("new EventSource("), mode !== "serve");
+    assert.equal((await fetch(new URL("theme.css", url))).status, 200);
+    const extra = new URL("extra/", url);
+    if (mode === "serve") {
+      await writeFile(path.join(root, "extra.md"), "# Added during session");
+      assert.equal((await fetch(extra)).status, 404);
+      return;
+    }
+    const controller = new AbortController();
+    t.after(() => controller.abort());
+    const stream = await fetch(new URL("/__reload", url), { signal: controller.signal });
+    const reader = stream.body.getReader();
+    await reader.read(); // initial SSE connection
+    await writeFile(path.join(root, "extra.md"), "# Added during session");
+    const event = await reader.read();
+    assert.match(new TextDecoder().decode(event.value), /data: reload/);
+    for (let i = 0; i < 80; i++) {
+      if ((await (await fetch(extra)).text()).includes("Added during session")) return;
+      await delay(100);
+    }
+    assert.fail(`Markdown addition not served: ${logs}`);
+  });
+}
+```
+
 ### tests/server-stream-error.test.ts
 
 ```typescript
@@ -5515,9 +6141,9 @@ export default defineConfig({
 
 ## Stats
 
-- Files listed: 59
-- Files embedded: 58 (162.8 KB)
+- Files listed: 67
+- Files embedded: 66 (186.0 KB)
 - Skipped (binary): 0
 - Skipped (over --max-bytes): 1
 - Skipped (over --max-total-bytes budget): 0
-- Generated in: 38ms
+- Generated in: 23ms
