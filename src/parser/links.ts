@@ -4,13 +4,12 @@ import path from "node:path";
 import type { Element, Root } from "hast";
 import { visit } from "unist-util-visit";
 import type { AssetRef } from "../types.js";
-import { resolveInternalLink, withBase } from "../utils/path.js";
+import { withBase } from "../utils/path.js";
 
 export interface LinkOptions {
-  currentRelDir: string; // posix dir of the current md file, relative to root
+  routesBySource: ReadonlyMap<string, string>;
   basePath: string;
-  /** Absolute dir of the current md file; enables asset rewriting when set. */
-  sourceDirAbs?: string;
+  sourceDirAbs: string;
   /** Absolute project root; assets inside it keep their relative layout. */
   rootDirAbs?: string;
   /** Source label used in warnings. */
@@ -35,7 +34,7 @@ function isLocal(url: string): boolean {
  * non-local URLs or when the source file does not exist.
  */
 function planAsset(url: string, options: LinkOptions): { ref: AssetRef; url: string } | undefined {
-  if (!options.sourceDirAbs || !isLocal(url)) return undefined;
+  if (!isLocal(url)) return undefined;
   const match = /^([^?#]*)([?#].*)?$/.exec(url);
   const pathPart = match?.[1] ?? url;
   const suffix = match?.[2] ?? "";
@@ -95,9 +94,31 @@ export function rehypeRewriteLinks(options: LinkOptions) {
       if (el.tagName === "a") {
         const href = el.properties?.href;
         if (typeof href !== "string") return;
-        if (EXTERNAL.test(href) || href.startsWith("#") || href.startsWith("mailto:")) return;
-        if (/\.md(#.*)?$/i.test(href) && el.properties) {
-          el.properties.href = resolveInternalLink(href, options.currentRelDir, options.basePath);
+        if (!isLocal(href)) return;
+        const markdown = /^([^?#]+\.md)([?#].*)?$/i.exec(href);
+        if (markdown) {
+          let source: string;
+          try {
+            source = path.resolve(
+              options.sourceDirAbs,
+              decodeURIComponent(markdown[1]).replace(/\\/g, "/"),
+            );
+          } catch (error) {
+            if (!(error instanceof URIError)) throw error;
+            console.warn(
+              `[static-docs] invalid Markdown link: ${href} (from ${options.sourceLabel})`,
+            );
+            return;
+          }
+          const route = options.routesBySource.get(source);
+          if (route === undefined) {
+            console.warn(
+              `[static-docs] unpublished Markdown link: ${href} (from ${options.sourceLabel})`,
+            );
+            return;
+          }
+          const prettyPath = `${route.replace(/\/$/, "").split("/").map(encodeURIComponent).join("/")}/`;
+          el.properties.href = withBase(prettyPath, options.basePath) + (markdown[2] ?? "");
           return;
         }
         rewriteProp(el, "href", options);

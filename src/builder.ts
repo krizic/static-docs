@@ -36,8 +36,13 @@ export async function build(configPath = "static-docs.config.json"): Promise<Bui
 
   const assetVersion = Date.now().toString(36);
   const parsedPages = new Map<FileNode, ParsedMarkdown>();
-  for (const file of files) {
-    if (!file.component && !file.evidence) parsedPages.set(file, await parseMarkdown(file, config));
+  const markdownFiles = files.filter((file) => !file.component && !file.evidence);
+  const routesBySource = new Map<string, string>();
+  for (const { sourcePath, routePath } of markdownFiles) {
+    if (!routesBySource.has(sourcePath)) routesBySource.set(sourcePath, routePath);
+  }
+  for (const file of markdownFiles) {
+    parsedPages.set(file, await parseMarkdown(file, config, routesBySource));
   }
   const searchIndex = config.search.enabled
     ? await writeSearchIndex(config, files, parsedPages)

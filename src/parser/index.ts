@@ -26,6 +26,7 @@ function noop() {
 export async function parseMarkdown(
   file: FileNode,
   config: ResolvedConfig,
+  routesBySource: ReadonlyMap<string, string>,
 ): Promise<ParsedMarkdown> {
   const raw = await readFile(file.sourcePath, "utf8");
   const { data: frontmatter } = extractMeta(raw);
@@ -34,7 +35,6 @@ export async function parseMarkdown(
   const searchSections: SearchSection[] | undefined = config.search.enabled ? [] : undefined;
   const assets: AssetRef[] = [];
   const mermaidState: MermaidState = { found: false };
-  const currentRelDir = path.posix.dirname(file.relativePath);
 
   const gfm = config.markdown.gfm ? remarkGfm : noop;
   const smart = config.markdown.smartypants ? remarkSmartypants : noop;
@@ -59,7 +59,7 @@ export async function parseMarkdown(
       collect: tocFlat,
     })
     .use(rehypeRewriteLinks, {
-      currentRelDir: currentRelDir === "." ? "" : currentRelDir,
+      routesBySource,
       basePath: config.basePath,
       sourceDirAbs: path.dirname(file.sourcePath),
       rootDirAbs: config.rootDir,

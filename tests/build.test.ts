@@ -1,7 +1,7 @@
 import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
-import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { build } from "../src/builder.js";
 import { exists } from "../src/utils/fs.js";
 
@@ -10,6 +10,45 @@ const PNG = Buffer.from(
   "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNkYPhfDwAChwGA60e6kgAAAABJRU5ErkJggg==",
   "base64",
 );
+
+it("links relative Markdown references to published routes, not guessed source URLs", async () => {
+  const dir = await mkdtemp(path.join(tmpdir(), "build-links-"));
+  const target =
+    "01-phase-1-enterprise-review/events/2026-11-25_kickoff/sources/2026-11-25_kickoff-transcript.md";
+  const source = "reviews/notes/summary.md";
+  const warn = vi.spyOn(console, "warn");
+  try {
+    for (const file of [target, source])
+      await mkdir(path.dirname(path.join(dir, file)), { recursive: true });
+    await writeFile(path.join(dir, target), "# Transcript\n");
+    await writeFile(path.join(dir, "draft.md"), "# Draft\n");
+    await writeFile(
+      path.join(dir, source),
+      `[Transcript](../../${target}?view=all#kickoff)\n\n[Draft](../../draft.md)\n`,
+    );
+    const configPath = path.join(dir, "static-docs.config.json");
+    await writeFile(
+      configPath,
+      JSON.stringify({
+        basePath: "/handbook/",
+        routes: [
+          { source, path: "/summary" },
+          { source: target, path: "/meetings/kickoff" },
+        ],
+      }),
+    );
+    const { config, pages } = await build(configPath);
+    const html = await readFile(path.join(config.outputDirAbs, "summary/index.html"), "utf8");
+    expect(html).toContain('href="/handbook/meetings/kickoff/?view=all#kickoff">Transcript</a>');
+    expect(await exists(path.join(config.outputDirAbs, "meetings/kickoff/index.html"))).toBe(true);
+    expect(html).toContain('href="../../draft.md">Draft</a>');
+    expect(warn).toHaveBeenCalledWith(expect.stringContaining(`../../draft.md (from ${source})`));
+    expect(pages).toBe(2);
+  } finally {
+    warn.mockRestore();
+    await rm(dir, { recursive: true, force: true });
+  }
+});
 
 const MANIFEST = {
   generatedAt: "2026-09-16T13:27:10.400Z",

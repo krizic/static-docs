@@ -40,6 +40,13 @@ For example, `docs/getting-started/install.md` becomes `/docs/getting-started/in
 
 ### Explicit routes
 
+Relative Markdown links such as `[Transcript](../../events/kickoff/transcript.md)`
+resolve from the directory of the linking Markdown file. The generator links
+to the target's published route under `basePath`, preserving query strings and
+heading fragments. If the target is missing or excluded from the build, the
+original link is left unchanged and the build warns; it does not publish an
+extra page.
+
 Provide a `routes` array to take full control:
 
 ```json
