@@ -52,9 +52,16 @@ export interface AssetRef {
 }
 
 export interface ParsedMarkdown {
+  searchSections?: SearchSection[];
   html: string;
   toc: TocEntry[];
   frontmatter: Frontmatter;
   assets: AssetRef[]; // local assets referenced in the md
   hasMermaid: boolean; // true if the page contains a mermaid diagram
+}
+
+export interface SearchSection {
+  heading: string;
+  slug: string;
+  text: string;
 }

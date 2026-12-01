@@ -61,6 +61,7 @@ export const ConfigSchema = z.object({
   version: VersionSchema.optional(),
   exclude: z.array(z.string()).default([]),
   theme: z.enum(["default", "minimal"]).default("default"),
+  search: z.object({ enabled: z.boolean().default(false) }).default({ enabled: false }),
   customCss: z.string().optional(),
   routes: z.array(RouteSchema).optional(),
   componentRoutes: z.array(ComponentRouteSchema).optional(),

@@ -25,6 +25,12 @@ Where the built site is written. Defaults to `./docs-build`.
 The URL prefix the site is served under. Use `/` for a root deployment or
 `/docs/` when hosting under a subpath.
 
+The local HTTP server respects this prefix too. Run `npx static-docs serve`
+in the directory containing your config to build once and preview the result.
+Add `--watch` to rebuild on project file changes and reload open pages; the
+generated output, dependencies, and Git metadata are ignored. Both modes bind
+to the loopback interface and accept `--config <path>` and `--port <port>`.
+
 ## Routing
 
 ### Automatic scanning
@@ -93,6 +99,16 @@ The build fails if `script` does not exist or `tag` is not a valid custom
 element name. Component routes have no table of contents, and the component
 receives no attributes from the config.
 
+## Appearance
+
+Both built-in themes (`default` and `minimal`) follow the reader's system
+light/dark preference. The **Appearance** selector in the left sidebar footer
+(inside the navigation menu on mobile)
+can override it. Light and Dark are saved in the browser for this site's base
+path; System clears the override and follows future OS changes. Fenced code
+uses the configured `markdown.shikiTheme` in both modes. Custom web components
+inherit the page's `color-scheme` but control their own internal colors.
+
 ## Sidebar
 
 The `sidebar` object controls navigation. Use `exclude` to skip files with glob
@@ -102,6 +118,25 @@ patterns, and `auto` to toggle directory-based grouping.
 
 The `toc` object controls the right-hand "On this page" panel via `enabled`,
 `minDepth`, and `maxDepth`.
+
+## Search
+
+Add `"search": { "enabled": true }` to show a search field in the header on
+every page. By default no search field, script, or index is generated.
+
+The browser downloads one shared JSON index when a reader first types a query.
+Results match page titles, headings, and Markdown text and link directly to the
+matching section, even when the table of contents is disabled. Following a
+result highlights every occurrence of the phrase in the article, ignoring
+case. The `highlight` query parameter preserves those highlights when you
+share the link or open it in a new tab; ordinary links stay unmarked. Component routes
+are searchable by title, not by content rendered at runtime. Pages hidden from
+the sidebar are still published and searchable.
+
+The index URL changes when its contents change. To maximize cache reuse across
+pages and visits, configure your static host to serve `assets/search-*.json`
+with `Cache-Control: public, max-age=31536000, immutable` for public docs.
+Keep HTML revalidatable so readers discover new index URLs.
 
 ## Markdown
 

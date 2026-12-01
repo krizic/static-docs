@@ -3,9 +3,9 @@ import { writeFile } from "node:fs/promises";
 import { cac } from "cac";
 import { build } from "./builder.js";
 import { toJsonSchema } from "./config.js";
-import { dev } from "./dev.js";
 import { toEvidenceManifestJsonSchema } from "./evidence/manifest.js";
-import { serve } from "./server.js";
+import { serve } from "./serve.js";
+import { serve as serveDirectory } from "./server.js";
 
 const cli = cac("static-docs");
 
@@ -23,36 +23,38 @@ cli
     }
   });
 
+async function startServer(
+  options: { config: string; port: string | number; dir?: string },
+  watch: boolean,
+) {
+  try {
+    if (options.dir) {
+      if (watch) throw new Error("--watch rebuilds project sources and cannot be used with --dir");
+      await serveDirectory({ dir: options.dir, port: Number(options.port) });
+      return;
+    }
+    await serve(options.config, Number(options.port), watch);
+  } catch (err) {
+    console.error(`[static-docs] ${(err as Error).message}`);
+    process.exit(1);
+  }
+}
+
+cli
+  .command("serve", "Build and serve the documentation locally")
+  .option("--config <path>", "Path to config file", { default: "static-docs.config.json" })
+  .option("--port <port>", "Port", { default: 4321 })
+  .option("--watch", "Rebuild and live-reload when project files change")
+  .option("--dir <path>", "Serve this prebuilt directory without rebuilding")
+  .action((options) => startServer(options, Boolean(options.watch)));
+
 cli
   .command("dev", "Start the dev server with live reload")
   .option("--config <path>", "Path to config file", {
     default: "static-docs.config.json",
   })
   .option("--port <port>", "Port", { default: 4321 })
-  .action(async (options: { config: string; port: number }) => {
-    try {
-      await dev(options.config, Number(options.port));
-    } catch (err) {
-      console.error(`[static-docs] ${(err as Error).message}`);
-      process.exit(1);
-    }
-  });
-
-cli
-  .command("serve", "Serve the built site over HTTP")
-  .option("--config <path>", "Path to config file", {
-    default: "static-docs.config.json",
-  })
-  .option("--port <port>", "Port", { default: 8080 })
-  .option("--dir <path>", "Directory to serve (overrides the config's outputDir)")
-  .action(async (options: { config: string; port: number; dir?: string }) => {
-    try {
-      await serve({ config: options.config, port: Number(options.port), dir: options.dir });
-    } catch (err) {
-      console.error(`[static-docs] ${(err as Error).message}`);
-      process.exit(1);
-    }
-  });
+  .action((options) => startServer(options, true));
 
 cli
   .command("schema", "Write JSON Schema for the config to schema.json")

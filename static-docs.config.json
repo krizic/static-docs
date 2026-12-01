@@ -1,0 +1,6 @@
+{
+  "$schema": "./schema.json",
+  "siteName": "StaticDocs",
+  "search": { "enabled": true },
+  "exclude": ["LLM.md", "docs/superpowers/**"]
+}

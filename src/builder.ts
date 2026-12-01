@@ -13,6 +13,7 @@ import { buildNavTree } from "./nav.js";
 import { parseMarkdown } from "./parser/index.js";
 import { renderComponentPage, renderPage } from "./renderer/page.js";
 import { resolveRoutes } from "./router.js";
+import { writeSearchIndex } from "./search.js";
 import { compileTheme } from "./theme.js";
 import type { FileNode, ParsedMarkdown } from "./types.js";
 import { outputFile } from "./utils/fs.js";
@@ -34,23 +35,26 @@ export async function build(configPath = "static-docs.config.json"): Promise<Bui
   await rm(config.outputDirAbs, { recursive: true, force: true });
 
   const assetVersion = Date.now().toString(36);
-  const rendered: { file: FileNode; parsed: ParsedMarkdown }[] = [];
+  const parsedPages = new Map<FileNode, ParsedMarkdown>();
+  for (const file of files) {
+    if (!file.component && !file.evidence) parsedPages.set(file, await parseMarkdown(file, config));
+  }
+  const searchIndex = config.search.enabled
+    ? await writeSearchIndex(config, files, parsedPages)
+    : undefined;
   for (const file of files) {
     const outPath = path.join(config.outputDirAbs, outFileFor(file.routePath));
-    if (file.evidence) {
-      await outputFile(outPath, await renderEvidencePage({ file, navTree, config, assetVersion }));
-      continue;
-    }
-    if (file.component) {
-      await outputFile(outPath, renderComponentPage({ file, navTree, config, assetVersion }));
-      continue;
-    }
-    const parsed = await parseMarkdown(file, config);
-    const html = renderPage({ file, parsed, navTree, config, assetVersion });
+    const ctx = { file, navTree, config, assetVersion, searchIndex };
+    const parsed = parsedPages.get(file);
+    const html = file.evidence
+      ? await renderEvidencePage(ctx)
+      : parsed
+        ? renderPage({ ...ctx, parsed })
+        : renderComponentPage(ctx);
     await outputFile(outPath, html);
-    rendered.push({ file, parsed });
   }
 
+  const rendered = Array.from(parsedPages, ([file, parsed]) => ({ file, parsed }));
   await copyAssets(rendered, config);
   await copyComponentScripts(files, config);
   await copyEvidenceAssets(files, config);

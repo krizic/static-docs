@@ -56,6 +56,22 @@
         "minimal"
       ]
     },
+    "search": {
+      "default": {
+        "enabled": false
+      },
+      "type": "object",
+      "properties": {
+        "enabled": {
+          "default": false,
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "enabled"
+      ],
+      "additionalProperties": false
+    },
     "customCss": {
       "type": "string"
     },
@@ -258,6 +274,7 @@
     "basePath",
     "exclude",
     "theme",
+    "search",
     "sidebar",
     "toc",
     "markdown"

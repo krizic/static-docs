@@ -1,5 +1,5 @@
 import { createReadStream } from "node:fs";
-import { readFile, stat } from "node:fs/promises";
+import { readFile, realpath, stat } from "node:fs/promises";
 import http from "node:http";
 import path from "node:path";
 import { loadConfig } from "./config.js";
@@ -60,6 +60,14 @@ function directoryLocation(
 
 type ResolvedRequest = { file: string } | { redirect: string } | { status: 400 | 403 | 404 };
 
+async function containedFile(root: string, candidate: string): Promise<ResolvedRequest> {
+  const [base, file] = await Promise.all([realpath(root), realpath(candidate)]);
+  const relative = path.relative(base, file);
+  return relative === ".." || relative.startsWith(`..${path.sep}`) || path.isAbsolute(relative)
+    ? { status: 403 }
+    : { file };
+}
+
 /**
  * Resolves a request path to a file to serve, a redirect to perform, or an
  * error status. Escapes above `root` (path traversal) yield 403, malformed
@@ -104,10 +112,10 @@ async function resolveRequest(
     if (!rawPath.endsWith("/")) {
       return { redirect: directoryLocation(root, basePath, candidate, query) };
     }
-    return { file: indexFile };
+    return containedFile(root, indexFile);
   }
 
-  return { file: candidate };
+  return containedFile(root, candidate);
 }
 
 /**

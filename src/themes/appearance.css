@@ -1,0 +1,33 @@
+@custom-variant night {
+  &:where([data-appearance="dark"], [data-appearance="dark"] *) { @slot; }
+  @media (prefers-color-scheme: dark) {
+    &:where(html:not([data-appearance="light"]), html:not([data-appearance="light"]) *) { @slot; }
+  }
+}
+
+:root {
+  color-scheme: light;
+  @variant night {
+    color-scheme: dark;
+    --color-white: #111827;
+    --color-slate-100: #253247;
+    --color-slate-200: #36445a;
+    --color-slate-300: #64748b;
+    --color-slate-400: #a4b2c5;
+    --color-slate-500: #b2bfd0;
+    --color-slate-600: #cbd5e1;
+    --color-slate-700: #dce5ef;
+    --color-slate-900: #f1f5f9;
+    --color-brand-500: #075985;
+    --color-brand-600: #7dd3fc;
+
+    & .prose :not(pre) > code, & .prose thead {
+      background: #233044;
+      color: #e2e8f0;
+    }
+    & .prose tbody tr:nth-child(even) { background: #192334; }
+    & .prose thead th { color: #e2e8f0; }
+    & .prose :is(table, thead th, tbody td) { border-color: #475569; }
+    & .prose mark { background: #fde68a; color: #1c1917; }
+  }
+}
