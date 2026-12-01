@@ -11,15 +11,21 @@ export interface PageContext {
   navTree: NavNode[];
   config: ResolvedConfig;
   assetVersion?: string;
+  searchIndex?: string;
+}
+
+export function pageTitle(
+  file: FileNode,
+  config: ResolvedConfig,
+  title = file.frontmatter.title,
+): string {
+  return String(title || file.routePath.split("/").filter(Boolean).pop() || config.siteName);
 }
 
 export function renderPage(ctx: PageContext): string {
   const { file, parsed, navTree, config } = ctx;
   const fm = parsed.frontmatter;
-  const title =
-    (fm.title && String(fm.title)) ||
-    file.routePath.split("/").filter(Boolean).pop() ||
-    config.siteName;
+  const title = pageTitle(file, config, fm.title);
   const showToc = config.toc.enabled && fm.toc !== false && parsed.toc.length > 0;
 
   return htmlShell({
@@ -32,6 +38,7 @@ export function renderPage(ctx: PageContext): string {
     tocHtml: renderToc(parsed.toc),
     showToc,
     assetVersion: ctx.assetVersion,
+    searchIndex: ctx.searchIndex,
     mermaid: parsed.hasMermaid,
     version: config.versionString,
   });
@@ -42,6 +49,7 @@ export interface ComponentPageContext {
   navTree: NavNode[];
   config: ResolvedConfig;
   assetVersion?: string;
+  searchIndex?: string;
 }
 
 function esc(s: string): string {
@@ -78,6 +86,7 @@ export function renderComponentPage(ctx: ComponentPageContext): string {
     assetVersion: ctx.assetVersion,
     version: config.versionString,
     fullBleed: true,
+    searchIndex: ctx.searchIndex,
     bodyScript: `<script type="module" src="${esc(src)}"></script>`,
   });
 }

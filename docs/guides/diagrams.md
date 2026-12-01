@@ -50,5 +50,5 @@ sequenceDiagram
 
 - The mermaid runtime is bundled into your output at `/assets/mermaid.min.js`
   and loaded locally — no CDN or network access required.
-- The script is injected **only** on pages that contain a diagram. Pages without
-  diagrams stay 100% zero-JS.
+- The Mermaid script is injected **only** on pages that contain a diagram.
+  Diagrams update when the page switches between light and dark.

@@ -11,10 +11,11 @@ import remarkRehype from "remark-rehype";
 import remarkSmartypants from "remark-smartypants";
 import { unified } from "unified";
 import type { ResolvedConfig } from "../config.js";
-import type { AssetRef, FileNode, ParsedMarkdown, TocEntry } from "../types.js";
+import type { AssetRef, FileNode, ParsedMarkdown, SearchSection, TocEntry } from "../types.js";
 import { rehypeRewriteLinks } from "./links.js";
 import { type MermaidState, rehypeMermaid } from "./mermaid.js";
 import { extractMeta } from "./meta.js";
+import { rehypeCollectSearch } from "./search.js";
 import { nestToc, rehypeCollectToc } from "./toc.js";
 
 /** No-op unified plugin used to conditionally skip remark plugins. */
@@ -30,6 +31,7 @@ export async function parseMarkdown(
   const { data: frontmatter } = extractMeta(raw);
 
   const tocFlat: TocEntry[] = [];
+  const searchSections: SearchSection[] | undefined = config.search.enabled ? [] : undefined;
   const assets: AssetRef[] = [];
   const mermaidState: MermaidState = { found: false };
   const currentRelDir = path.posix.dirname(file.relativePath);
@@ -44,6 +46,7 @@ export async function parseMarkdown(
     .use(smart)
     .use(remarkRehype, { allowDangerousHtml: true })
     .use(rehypeSlug)
+    .use(rehypeCollectSearch, searchSections)
     .use(rehypeAutolinkHeadings, { behavior: "wrap" })
     .use(rehypeMermaid, mermaidState)
     .use(rehypePrettyCode, {
@@ -68,6 +71,7 @@ export async function parseMarkdown(
   const fileVal = await processor.process(raw);
   return {
     html: String(fileVal),
+    searchSections,
     toc: nestToc(tocFlat),
     frontmatter,
     assets,

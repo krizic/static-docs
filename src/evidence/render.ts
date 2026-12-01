@@ -14,6 +14,7 @@ export interface EvidencePageContext {
   navTree: NavNode[];
   config: ResolvedConfig;
   assetVersion?: string;
+  searchIndex?: string;
 }
 
 function esc(s: string): string {
@@ -175,6 +176,7 @@ ${entries.map((e) => modalHtml(e, missing)).join("\n")}
     tocHtml: "",
     showToc: false,
     assetVersion,
+    searchIndex: ctx.searchIndex,
     version: config.versionString,
     fullBleed: true,
     headExtra: `<link rel="stylesheet" href="${esc(`${routeBase}/${GALLERY_CSS_FILENAME}`)}${v}">`,

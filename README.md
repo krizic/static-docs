@@ -7,14 +7,16 @@ navOrder: 0
 # StaticDocs
 
 **StaticDocs** (`@krizic/static-docs`) turns a repository's Markdown files into a
-multi-page, deeply-linked, static documentation site with zero runtime
-JavaScript. Drop a JSON config in your repo root, run one command, and get a
+multi-page, deeply-linked, static documentation site with no runtime
+JavaScript required for navigation. Drop a JSON config in your repo root, run one command, and get a
 folder of HTML, CSS, and assets ready to deploy anywhere.
 
 ## Features
 
-- **Zero-JS output** — sidebar and navigation work with pure CSS.
+- **CSS-only navigation** — long desktop sidebars scroll independently of the article.
+- **Light and dark appearance** — follow the system or save a preference from the sidebar footer.
 - **Deep linking** — every heading gets a slugged, linkable `id`.
+- **Optional full-text search** — set `"search": { "enabled": true }` to search across pages from the header.
 - **Right-hand TOC** — an "On this page" panel generated per document.
 - **Pretty URLs** — `docs/start.md` becomes `/docs/start/`.
 - **Link rewriting** — `[Guide](./other.md)` is rewritten to `/other/`.
@@ -37,35 +39,26 @@ Create a `static-docs.config.json`, then build:
 npx static-docs build
 ```
 
-Or run the live-reloading dev server:
+To build and serve your project locally (no separate HTTP server needed):
 
 ```bash
-npx static-docs dev --port 4321
+npx static-docs serve
+npx static-docs serve --watch   # rebuild on edits and reload connected browsers
+npx static-docs serve --dir ./dist-docs   # preview existing output without rebuilding
 ```
 
-## Previewing the built site
-
-The build output is plain static files, so any web server works. For a local
-preview without extra tooling:
-
-```bash
-npx static-docs serve            # serves outputDir from the config on :8080
-npx static-docs serve --port 9000 --dir ./dist-docs
-```
-
-`serve` reads `outputDir` and `basePath` from `static-docs.config.json`
-(`--dir` overrides the directory), redirects directory URLs to their
-canonical trailing-slash form, and refuses path traversal outside the served
-root. It exits with code 1 when there is nothing to serve, so it is safe to
-wire into scripts after a build.
+Build and watch modes use the config in the current directory; `--dir` needs no config. Use `--config <path>`
+for another project or `--port <port>` to override port 4321. Open the local
+URL printed by the CLI and press Ctrl+C to stop. To preview this library's own
+documentation from a checkout, run `pnpm run build` then `node dist/cli.js serve --watch`.
 
 ## Commands
 
 | Command | Description |
 |---------|-------------|
 | `static-docs build` | Build the site into `outputDir`. |
-| `static-docs dev`   | Watch and serve with live reload. |
-| `static-docs serve` | Serve the built site over HTTP. |
+| `static-docs serve` | Build and host locally; add `--watch` for live reload. |
+| `static-docs dev`   | Alias for `serve --watch`. |
 | `static-docs schema`| Emit a JSON Schema for the config file. |
 | `static-docs schema --manifest` | Emit a JSON Schema for the evidence manifest. |
 

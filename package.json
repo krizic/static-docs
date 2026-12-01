@@ -63,7 +63,7 @@
     "build": "tsup && tsc --emitDeclarationOnly --declaration",
     "dev": "tsup --watch",
     "typecheck": "tsc --noEmit",
-    "test": "vitest run",
+    "test": "vitest run && pnpm run build && node --test tests/*.integration.mjs",
     "check": "biome check .",
     "check:fix": "biome check --write .",
     "schema": "node dist/cli.js schema",
