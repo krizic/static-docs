@@ -1,10 +1,10 @@
 # Repository Context: @krizic/static-docs
 
-_Generated: 2026-12-01T15:39:29.779Z_
+_Generated: 2026-12-01T16:14:07.329Z_
 
 ## Overview
 
-- **@krizic/static-docs** (package.json) — v0.2.2
+- **@krizic/static-docs** (package.json) — v0.2.3
   - Turn Markdown into a static documentation site.
   - scripts: build, dev, typecheck, test, check, check:fix, schema, docs, llm, prepare, prepublishOnly
 
@@ -581,6 +581,13 @@ For example, `docs/getting-started/install.md` becomes `/docs/getting-started/in
 
 ### Explicit routes
 
+Relative Markdown links such as `[Transcript](../../events/kickoff/transcript.md)`
+resolve from the directory of the linking Markdown file. The generator links
+to the target's published route under `basePath`, preserving query strings and
+heading fragments. If the target is missing or excluded from the build, the
+original link is left unchanged and the build warns; it does not publish an
+extra page.
+
 Provide a `routes` array to take full control:
 
 ```json
@@ -935,7 +942,7 @@ pre-commit:
 ```json
 {
   "name": "@krizic/static-docs",
-  "version": "0.2.2",
+  "version": "0.2.3",
   "description": "Turn Markdown into a static documentation site.",
   "type": "module",
   "license": "MIT",
@@ -1728,8 +1735,13 @@ export async function build(configPath = "static-docs.config.json"): Promise<Bui
 
   const assetVersion = Date.now().toString(36);
   const parsedPages = new Map<FileNode, ParsedMarkdown>();
-  for (const file of files) {
-    if (!file.component && !file.evidence) parsedPages.set(file, await parseMarkdown(file, config));
+  const markdownFiles = files.filter((file) => !file.component && !file.evidence);
+  const routesBySource = new Map<string, string>();
+  for (const { sourcePath, routePath } of markdownFiles) {
+    if (!routesBySource.has(sourcePath)) routesBySource.set(sourcePath, routePath);
+  }
+  for (const file of markdownFiles) {
+    parsedPages.set(file, await parseMarkdown(file, config, routesBySource));
   }
   const searchIndex = config.search.enabled
     ? await writeSearchIndex(config, files, parsedPages)
@@ -2625,6 +2637,7 @@ function noop() {
 export async function parseMarkdown(
   file: FileNode,
   config: ResolvedConfig,
+  routesBySource: ReadonlyMap<string, string>,
 ): Promise<ParsedMarkdown> {
   const raw = await readFile(file.sourcePath, "utf8");
   const { data: frontmatter } = extractMeta(raw);
@@ -2633,7 +2646,6 @@ export async function parseMarkdown(
   const searchSections: SearchSection[] | undefined = config.search.enabled ? [] : undefined;
   const assets: AssetRef[] = [];
   const mermaidState: MermaidState = { found: false };
-  const currentRelDir = path.posix.dirname(file.relativePath);
 
   const gfm = config.markdown.gfm ? remarkGfm : noop;
   const smart = config.markdown.smartypants ? remarkSmartypants : noop;
@@ -2658,7 +2670,7 @@ export async function parseMarkdown(
       collect: tocFlat,
     })
     .use(rehypeRewriteLinks, {
-      currentRelDir: currentRelDir === "." ? "" : currentRelDir,
+      routesBySource,
       basePath: config.basePath,
       sourceDirAbs: path.dirname(file.sourcePath),
       rootDirAbs: config.rootDir,
@@ -2688,13 +2700,12 @@ import path from "node:path";
 import type { Element, Root } from "hast";
 import { visit } from "unist-util-visit";
 import type { AssetRef } from "../types.js";
-import { resolveInternalLink, withBase } from "../utils/path.js";
+import { withBase } from "../utils/path.js";
 
 export interface LinkOptions {
-  currentRelDir: string; // posix dir of the current md file, relative to root
+  routesBySource: ReadonlyMap<string, string>;
   basePath: string;
-  /** Absolute dir of the current md file; enables asset rewriting when set. */
-  sourceDirAbs?: string;
+  sourceDirAbs: string;
   /** Absolute project root; assets inside it keep their relative layout. */
   rootDirAbs?: string;
   /** Source label used in warnings. */
@@ -2719,7 +2730,7 @@ function isLocal(url: string): boolean {
  * non-local URLs or when the source file does not exist.
  */
 function planAsset(url: string, options: LinkOptions): { ref: AssetRef; url: string } | undefined {
-  if (!options.sourceDirAbs || !isLocal(url)) return undefined;
+  if (!isLocal(url)) return undefined;
   const match = /^([^?#]*)([?#].*)?$/.exec(url);
   const pathPart = match?.[1] ?? url;
   const suffix = match?.[2] ?? "";
@@ -2779,9 +2790,31 @@ export function rehypeRewriteLinks(options: LinkOptions) {
       if (el.tagName === "a") {
         const href = el.properties?.href;
         if (typeof href !== "string") return;
-        if (EXTERNAL.test(href) || href.startsWith("#") || href.startsWith("mailto:")) return;
-        if (/\.md(#.*)?$/i.test(href) && el.properties) {
-          el.properties.href = resolveInternalLink(href, options.currentRelDir, options.basePath);
+        if (!isLocal(href)) return;
+        const markdown = /^([^?#]+\.md)([?#].*)?$/i.exec(href);
+        if (markdown) {
+          let source: string;
+          try {
+            source = path.resolve(
+              options.sourceDirAbs,
+              decodeURIComponent(markdown[1]).replace(/\\/g, "/"),
+            );
+          } catch (error) {
+            if (!(error instanceof URIError)) throw error;
+            console.warn(
+              `[static-docs] invalid Markdown link: ${href} (from ${options.sourceLabel})`,
+            );
+            return;
+          }
+          const route = options.routesBySource.get(source);
+          if (route === undefined) {
+            console.warn(
+              `[static-docs] unpublished Markdown link: ${href} (from ${options.sourceLabel})`,
+            );
+            return;
+          }
+          const prettyPath = `${route.replace(/\/$/, "").split("/").map(encodeURIComponent).join("/")}/`;
+          el.properties.href = withBase(prettyPath, options.basePath) + (markdown[2] ?? "");
           return;
         }
         rewriteProp(el, "href", options);
@@ -4858,27 +4891,6 @@ export function toRoutePath(relPath: string): string {
   return `/${p}`; // "/" for root, "/guides/start" otherwise
 }
 
-/** Resolve an internal ./other.md link relative to the current route dir. */
-export function resolveInternalLink(href: string, currentRelDir: string, basePath: string): string {
-  const [pathPart, hash = ""] = href.split("#");
-  const cleaned = pathPart.replace(/\\/g, "/");
-  // join currentRelDir + cleaned, normalize .. and .
-  const segments = `${currentRelDir}/${cleaned}`.split("/");
-  const stack: string[] = [];
-  for (const seg of segments) {
-    if (seg === "" || seg === ".") continue;
-    if (seg === "..") stack.pop();
-    else stack.push(seg);
-  }
-  let joined = stack.join("/");
-  joined = joined.replace(/\.md$/i, "");
-  joined = joined.replace(/\/(readme|index)$/i, "").replace(/^(readme|index)$/i, "");
-  const base = basePath.endsWith("/") ? basePath : `${basePath}/`;
-  const url = (base + joined).replace(/\/+/g, "/");
-  const withSlash = url.endsWith("/") ? url : `${url}/`;
-  return hash ? `${withSlash}#${hash}` : withSlash;
-}
-
 export function outFileFor(routePath: string): string {
   const clean = routePath.replace(/^\/+|\/+$/g, "");
   return clean ? `${clean}/index.html` : "index.html";
@@ -4908,7 +4920,7 @@ export function withBase(routePath: string, basePath: string): string {
 import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
-import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { build } from "../src/builder.js";
 import { exists } from "../src/utils/fs.js";
 
@@ -4917,6 +4929,45 @@ const PNG = Buffer.from(
   "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNkYPhfDwAChwGA60e6kgAAAABJRU5ErkJggg==",
   "base64",
 );
+
+it("links relative Markdown references to published routes, not guessed source URLs", async () => {
+  const dir = await mkdtemp(path.join(tmpdir(), "build-links-"));
+  const target =
+    "01-phase-1-enterprise-review/events/2026-11-25_kickoff/sources/2026-11-25_kickoff-transcript.md";
+  const source = "reviews/notes/summary.md";
+  const warn = vi.spyOn(console, "warn");
+  try {
+    for (const file of [target, source])
+      await mkdir(path.dirname(path.join(dir, file)), { recursive: true });
+    await writeFile(path.join(dir, target), "# Transcript\n");
+    await writeFile(path.join(dir, "draft.md"), "# Draft\n");
+    await writeFile(
+      path.join(dir, source),
+      `[Transcript](../../${target}?view=all#kickoff)\n\n[Draft](../../draft.md)\n`,
+    );
+    const configPath = path.join(dir, "static-docs.config.json");
+    await writeFile(
+      configPath,
+      JSON.stringify({
+        basePath: "/handbook/",
+        routes: [
+          { source, path: "/summary" },
+          { source: target, path: "/meetings/kickoff" },
+        ],
+      }),
+    );
+    const { config, pages } = await build(configPath);
+    const html = await readFile(path.join(config.outputDirAbs, "summary/index.html"), "utf8");
+    expect(html).toContain('href="/handbook/meetings/kickoff/?view=all#kickoff">Transcript</a>');
+    expect(await exists(path.join(config.outputDirAbs, "meetings/kickoff/index.html"))).toBe(true);
+    expect(html).toContain('href="../../draft.md">Draft</a>');
+    expect(warn).toHaveBeenCalledWith(expect.stringContaining(`../../draft.md (from ${source})`));
+    expect(pages).toBe(2);
+  } finally {
+    warn.mockRestore();
+    await rm(dir, { recursive: true, force: true });
+  }
+});
 
 const MANIFEST = {
   generatedAt: "2026-09-16T13:27:10.400Z",
@@ -6142,8 +6193,8 @@ export default defineConfig({
 ## Stats
 
 - Files listed: 67
-- Files embedded: 66 (186.0 KB)
+- Files embedded: 66 (188.0 KB)
 - Skipped (binary): 0
 - Skipped (over --max-bytes): 1
 - Skipped (over --max-total-bytes budget): 0
-- Generated in: 23ms
+- Generated in: 22ms
